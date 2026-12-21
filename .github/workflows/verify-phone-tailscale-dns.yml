@@ -4,6 +4,9 @@ on:
     branches: [ci/phone-tailscale-dns-de52c545]
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash
 env:
   CANDIDATE_SHA: de52c545bef51d814687313a366a977c6917f773
   CANDIDATE_TREE: 3b0825b5557ffd15d0fc5da788b2b15645e8c314
