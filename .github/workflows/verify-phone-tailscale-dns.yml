@@ -1,0 +1,52 @@
+name: Verify Tailscale DNS on macOS
+on:
+  push:
+    branches: [ci/phone-tailscale-dns-de52c545]
+permissions:
+  contents: read
+env:
+  CANDIDATE_SHA: de52c545bef51d814687313a366a977c6917f773
+  CANDIDATE_TREE: 3b0825b5557ffd15d0fc5da788b2b15645e8c314
+jobs:
+  macos:
+    name: Debug build and app-hosted tests
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check out and verify the candidate
+        run: |
+          git init .
+          git fetch --no-tags --depth=1 https://github.com/bot-rogerthat/agterm.git "$CANDIDATE_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
+          git show --no-patch --format='Commit %H%nTree %T'
+          xcodebuild -version
+      - name: Install build and test tools
+        run: |
+          brew install xcodegen fish
+          sudo dscl . -create "/Users/$(id -un)" UserShell /bin/zsh
+      - name: make build
+        run: make build
+      - name: make test-app
+        env:
+          TEST_RUNNER_AGTERM_REQUIRE_FISH: "1"
+        run: make test-app
+  ios:
+    name: iOS tests and device build
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check out and verify the candidate
+        run: |
+          git init .
+          git fetch --no-tags --depth=1 https://github.com/bot-rogerthat/agterm.git "$CANDIDATE_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
+          git show --no-patch --format='Commit %H%nTree %T'
+          xcodebuild -version
+      - name: Install build tools
+        run: brew install xcodegen
+      - name: make test-ios
+        run: make test-ios
