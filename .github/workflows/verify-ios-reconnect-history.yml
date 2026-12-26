@@ -1,0 +1,39 @@
+name: Verify iPhone reconnect history
+on:
+  push:
+    branches: [ci/ios-reconnect-1daad3e2-apple]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 1daad3e2d5ff8eb1b8750e46394c8498b8d822e6
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 1daad3e2d5ff8eb1b8750e46394c8498b8d822e6 && git rev-parse HEAD && xcodebuild -version
+      - run: brew install xcodegen swiftlint fish
+      - id: prepared
+        run: sudo dscl . -create "/Users/$(id -un)" UserShell /bin/zsh
+      - run: make lint
+      - run: make test-ios
+        timeout-minutes: 45
+        if: ${{ !cancelled() && steps.prepared.outcome == 'success' }}
+      - id: build
+        run: make build
+        if: ${{ !cancelled() && steps.prepared.outcome == 'success' }}
+      - run: make test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          AGTERM_REQUIRE_FISH: "1"
+          AGTERM_REQUIRE_ZMX: "1"
+          AGTERM_SHELL_INTEGRATION: ${{ github.workspace }}/agterm/Resources/ghostty/shell-integration
+      - run: make test-app
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TEST_RUNNER_AGTERM_REQUIRE_FISH: "1"
+      - name: Check for leftover debug hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: lsappinfo list | grep -A4 agterm.debug || test "$?" -eq 1
