@@ -105,6 +105,42 @@ struct TerminalViewTests {
         #expect(arrows.isEmpty)
     }
 
+    @Test func aDragThatSawInputClosedSendsNothingOnceItOpensAndTheNextDragDoes() {
+        let screen = TerminalScreen(cols: 20, rows: 5)
+        var arrows: [Data] = []
+        screen.feed(Data("\u{1b}[?1049h\u{1b}[?1007h".utf8))
+        let host = TerminalHost()
+        host.attach(screen)
+        host.canvas.terminal = screen.terminal
+        func openInput() { screen.openInput(typed: { _ in }, gesture: { arrows.append($0) }) }
+        func drag(_ meanwhile: () -> Void) {
+            let pan = FixedPan()
+            host.addGestureRecognizer(pan)
+            pan.state = .began
+            host.scrolled(pan)
+            meanwhile()
+            for (state, y) in [(UIGestureRecognizer.State.changed, 100.0), (.ended, 200.0)] {
+                pan.moved = CGPoint(x: 0, y: y)
+                pan.speed = CGPoint(x: 0, y: 2000)
+                pan.state = state
+                host.scrolled(pan)
+            }
+            host.tick(0.05)
+        }
+
+        drag { openInput() }
+        #expect(arrows.isEmpty)
+
+        drag {
+            screen.closeInput()
+            openInput()
+        }
+        #expect(arrows.isEmpty)
+
+        drag {}
+        #expect(!arrows.isEmpty)
+    }
+
     @Test func aDragBegunOverASelectionSendsNoArrowsWhenOutputEndsTheSelection() {
         let screen = TerminalScreen(cols: 20, rows: 5)
         var arrows: [Data] = []
