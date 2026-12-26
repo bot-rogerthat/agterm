@@ -105,6 +105,49 @@ struct TerminalViewTests {
         #expect(arrows.isEmpty)
     }
 
+    @Test(arguments: ["\u{1b}[?1007h", "\u{1b}[?1000h\u{1b}[?1006h"])
+    func aDragThatSawInputClosedSendsNothingOnceItOpensAndTheNextDragDoes(mode: String) {
+        let screen = TerminalScreen(cols: 20, rows: 5)
+        var arrows: [Data] = []
+        screen.feed(Data("\u{1b}[?1049h\(mode)".utf8))
+        let host = TerminalHost()
+        host.attach(screen)
+        host.canvas.terminal = screen.terminal
+        func openInput() { screen.openInput(typed: { _ in }, gesture: { arrows.append($0) }) }
+        func drag(openBeforeMoving: Bool = false, _ meanwhile: () -> Void) {
+            let pan = FixedPan()
+            host.addGestureRecognizer(pan)
+            host.touchesBegan([], with: nil)
+            if openBeforeMoving { openInput() }
+            pan.state = .began
+            host.scrolled(pan)
+            meanwhile()
+            for (state, y) in [(UIGestureRecognizer.State.changed, 100.0), (.ended, 200.0)] {
+                pan.moved = CGPoint(x: 0, y: y)
+                pan.speed = CGPoint(x: 0, y: 2000)
+                pan.state = state
+                host.scrolled(pan)
+            }
+            host.tick(0.05)
+        }
+
+        drag(openBeforeMoving: true) {}
+        #expect(arrows.isEmpty)
+
+        screen.closeInput()
+        drag { openInput() }
+        #expect(arrows.isEmpty)
+
+        drag {
+            screen.closeInput()
+            openInput()
+        }
+        #expect(arrows.isEmpty)
+
+        drag {}
+        #expect(!arrows.isEmpty)
+    }
+
     @Test func aDragBegunOverASelectionSendsNoArrowsWhenOutputEndsTheSelection() {
         let screen = TerminalScreen(cols: 20, rows: 5)
         var arrows: [Data] = []
@@ -200,6 +243,41 @@ struct TerminalViewTests {
         #expect(waits(scroll))
         #expect(!waits(handle))
         #expect(!waits(screen, UIScreenEdgePanGestureRecognizer()))
+    }
+
+    @Test func historyReservesOnlyAnInteriorSwipeForThePreviousPaneAndRestoresBack() throws {
+        let controller = UIViewController()
+        let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        scroll.contentSize = CGSize(width: 640, height: 400)
+        controller.view.addSubview(scroll)
+        let navigation = UINavigationController(rootViewController: controller)
+        var back = [try #require(navigation.interactivePopGestureRecognizer)]
+        if #available(iOS 26.0, *) { back.append(try #require(navigation.interactiveContentPopGestureRecognizer)) }
+        let swipe = PageSwipe { _, _ in }
+        var turns: [Int] = []
+        swipe.keepsBack = true
+        swipe.paneBefore = true
+        swipe.switchPane = { turns.append($0) }
+        swipe.attach(to: scroll)
+        let pan = try #require(scroll.gestureRecognizers?.first { $0.delegate === swipe })
+        _ = swipe.gestureRecognizer(pan, shouldReceive: FixedTouch(x: 5))
+        #expect(back.allSatisfy(\.isEnabled))
+        pan.reset()
+        for stop in [UIGestureRecognizer.State.cancelled, .ended] {
+            _ = swipe.gestureRecognizer(pan, shouldReceive: FixedTouch(x: 200))
+            #expect(back.allSatisfy { !$0.isEnabled })
+            let drag = FixedPan()
+            scroll.addGestureRecognizer(drag)
+            drag.speed = CGPoint(x: 900, y: 0)
+            drag.moved = CGPoint(x: 180, y: 0)
+            #expect(swipe.gestureRecognizerShouldBegin(drag))
+            drag.state = .began
+            drag.state = stop
+            swipe.swiped(drag)
+            pan.reset()
+            #expect(back.allSatisfy(\.isEnabled))
+            #expect(turns == (stop == .ended ? [-1] : []))
+        }
     }
 
     // iOS's Back left off after a touch takes the swipe out of every screen of the app

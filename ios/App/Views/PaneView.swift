@@ -22,10 +22,15 @@ struct PaneView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let terminal = pane.screen.terminal
+        let reading = pane.reconnecting && compose == nil && !covered && !commands && link == nil && terminal.alternateScreen
+        let screens = reading ? terminal.recentScreens.screens : []
+        let history = !screens.isEmpty
         VStack(spacing: 0) {
             if pane.panes.count > 1, !hideSwitch { switcher.disabled(compose != nil) }
-            if pane.phase == .reconnecting {
-                ReconnectingBanner(text: "Reconnecting… input paused.").accessibilityIdentifier("pane-reconnecting")
+            if pane.reconnecting {
+                ReconnectingBanner(text: history ? "Reconnecting… showing recent screens." : "Reconnecting… input paused.")
+                    .accessibilityIdentifier("pane-reconnecting")
             }
             ZStack {
                 ZStack {
@@ -37,10 +42,16 @@ struct PaneView: View {
                                          bottomCover: compose != nil && composeAtBottom ? max(0, composeHeight - keyRowHeight) : 0,
                                          showKeyboard: { if pane.inputOpen { keyboard = true } }, openLink: { link = $0 }, switchPane: switchPane,
                                          zoomable: { pane.resizable }, fixed: pane.fixed.map { KeptGrid(grid: $0, pane: pane.pane.identity) }, grid: { pane.grid(cols: $0, rows: $1) })
-                            .opacity(pane.phase == .live && pane.ask == nil ? 1 : 0.35)
-                            .allowsHitTesting(compose == nil)
+                            .opacity(legible ? 1 : 0.35)
+                            .allowsHitTesting(compose == nil && !history)
+                            .accessibilityHidden(history)
                             .offset(y: compose != nil && !composeAtBottom ? keyRowHeight : 0)
                             if pane.phase == .opening || pane.phase == .live && pane.screen.opening { ProgressView().controlSize(.large) }
+                            if history {
+                                EarlierScreens(terminal: terminal, screens: screens, fits: pane.fixed != nil, switchPane: switchPane,
+                                               paneBefore: (shownIndex ?? 0) > 0)
+                                    .id(ObjectIdentifier(terminal))
+                            }
                         }
                         .anchorPreference(key: TerminalArea.self, value: .bounds) { $0 }
                         // hidden rather than removed: taking it out of the layout would resize the pane
@@ -163,6 +174,9 @@ struct PaneView: View {
     private var composable: Bool {
         compose == nil && !covered && !pane.isLeaving && (pane.phase == .live || pane.phase == .reconnecting)
     }
+
+    /// legible is the terminal undimmed: a lost connection leaves its text there to read, a card does not.
+    private var legible: Bool { pane.ask == nil && (pane.phase == .live || pane.phase == .reconnecting) }
 
     private var draftWaiting: Bool { compose == nil && sessions.drafts.text(for: pane.pane.identity) != nil }
 
