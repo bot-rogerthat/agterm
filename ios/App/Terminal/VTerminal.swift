@@ -81,6 +81,8 @@ final class VTerminal {
     /// onTitle gets every title the stream sets, in parse order, so two in one chunk arrive as two calls.
     var onTitle: ((String) -> Void)?
     var readable = false
+    /// seen is what a full-screen program showed here; it goes with this terminal, or when the program leaves the screen.
+    var seen = SeenScreens()
     private(set) var cols: Int
     private(set) var rows: Int
 
@@ -151,6 +153,7 @@ final class VTerminal {
             guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
             ghostty_terminal_vt_write(terminal, base, raw.count)
         }
+        if !alternateScreen { seen = SeenScreens() }
     }
 
     func resize(cols: Int, rows: Int) {
@@ -223,6 +226,11 @@ final class VTerminal {
         var bar = GhosttyTerminalScrollbar()
         ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar)
         return Int(bar.total)
+    }
+
+    /// isBlank is no text on the screen and no rows above it.
+    var isBlank: Bool {
+        totalRows <= rows && frame().cells.allSatisfy { $0.allSatisfy(\.text.isEmpty) }
     }
 
     func scrollToBottom() {

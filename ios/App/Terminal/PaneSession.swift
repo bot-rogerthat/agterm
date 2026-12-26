@@ -286,7 +286,10 @@ final class PaneSession {
         let next = PtyGrid(cols: cols, rows: rows)
         guard next != grid else { return }
         grid = next
-        guard let attach else { return startAttach() }
+        guard let attach else {
+            if fixed == nil { screen.refit(cols: cols, rows: rows) }
+            return startAttach()
+        }
         guard fixed == nil else { return }
         screen.resize(cols: cols, rows: rows)
         attach.resize(next)
@@ -663,7 +666,7 @@ final class PaneSession {
         closeInput()
         screen.replies = nil
         screen.titles = { [weak self] in self?.title($0, count) }
-        screen.reset(cols: grid.cols, rows: grid.rows)
+        screen.prepare(cols: grid.cols, rows: grid.rows)
         attach = env.attach(argv, grid, { [weak self] in self?.output($0, count) }, { [weak self] in self?.ended($0, count) })
     }
 
@@ -673,6 +676,8 @@ final class PaneSession {
         judging = false
         closeInput()
         screen.replies = nil
+        screen.abandon()
+        if fixed == nil, let grid { screen.refit(cols: grid.cols, rows: grid.rows) }
         attachCount += 1
         attach?.close()
         attach = nil
@@ -758,6 +763,7 @@ final class PaneSession {
         guard awaitingOutput, tracker?.role == .leader, leaving == nil else { return }
         awaitingOutput = false
         ready = true
+        screen.adopt()
         openedInAlternate = screen.terminal.alternateScreen
         clearStatus(.select)
         syncInput()

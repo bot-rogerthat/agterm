@@ -119,6 +119,7 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate,
             }
             // the keyboard moves to a cover's own editor a runloop later, and a key held through that reaches the pane
             keys.input = covered ? nil : screen?.input
+            if !covered { canvas.setNeedsDisplay() }
         }
     }
     var fixed: KeptGrid? {
@@ -135,6 +136,8 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate,
     private var held = false
     // a split switch takes a clearly sideways start, so a diagonal scroll or pan never turns into one
     private var turns = false
+    // a drag that saw input closed stays local to its end, or its rest would reach the program once input opens
+    private var reading = false
     // how far a sideways drag in a split went past the grid's edge, negative to the left
     private var pull: CGFloat = 0
     // a touch that stopped a glide does not also count as a tap, as in a scroll view
@@ -200,11 +203,15 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate,
         self.screen = screen
         keys.input = covered ? nil : screen.input
         canvas.held = { [weak screen] in screen?.held }
+        canvas.drew = { [weak self, weak screen] frame, terminal in
+            if self?.covered == false { screen?.drew(frame, of: terminal) }
+        }
         screen.redraw = { [weak self] in self?.canvas.setNeedsDisplay() }
         screen.onInput = { [weak self] in
             self?.stopGlide()
             self?.canvas.follows = true
         }
+        screen.onClose = { [weak self] in self?.reading = true }
     }
 
     override func didMoveToWindow() {
@@ -331,6 +338,7 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate,
             let start = pan.velocity(in: self)
             let wide = CGFloat(canvas.terminal?.cols ?? 0) * canvas.cell.width > area.width
             held = canvas.selection != nil
+            reading = screen?.open != true
             let free = !held && !covered
             turns = free && switchPane != nil && PaneSwipe.starts(start)
             sideways = turns || free && canvas.pans && wide && abs(start.x) > abs(start.y)
@@ -352,7 +360,7 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate,
             if pan.state == .ended { turn(flick: flick) }
             return
         }
-        let route = screen?.input.scrollRoute
+        let route = self.route
         // following the cursor would move a kept grid back over every row this drag scrolls
         if route == .local { canvas.follows = false }
         if pan.state == .began {
@@ -418,9 +426,11 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate,
         return shown
     }
 
+    private var route: ScrollRoute? { reading ? .local : screen?.input.scrollRoute }
+
     // a program's route takes whole rows, and so does the shift that keeps the cursor above the keyboard
     private var slides: Bool {
-        SmoothScroll.on(in: defaults) && !covered && canvas.shift == 0 && screen?.input.scrollRoute == .local
+        SmoothScroll.on(in: defaults) && !covered && canvas.shift == 0 && route == .local
     }
 
     private func show(_ offset: CGFloat) {
@@ -444,7 +454,7 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate,
     private func scroll(_ rows: Int, at cell: TerminalSelection.Point) {
         // the pane can resize under a drag already on, whose touch down came before the hold
         screen?.release()
-        if screen?.input.scroll(-rows, at: cell) == true { return }
+        if !reading, screen?.input.scroll(-rows, at: cell) == true { return }
         canvas.terminal?.scroll(-rows)
         canvas.setNeedsDisplay()
     }
@@ -452,7 +462,7 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate,
     /// glide keeps a released drag moving at `velocity` points per second, slowing as a scroll view does.
     func glide(velocity: CGFloat, at cell: TerminalSelection.Point, carry: CGFloat = 0) {
         stopGlide()
-        guard !covered, let screen, let momentum = ScrollMomentum(velocity: velocity, rowHeight: canvas.cell.height, route: screen.input.scrollRoute,
+        guard !covered, let route, let momentum = ScrollMomentum(velocity: velocity, rowHeight: canvas.cell.height, route: route,
                                                         cell: cell, carry: carry, lands: slides) else { return }
         glide = momentum
         show(carry)
@@ -472,8 +482,8 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate,
     /// tick moves the glide `seconds` on. A glide keeps the route it had at lift: on another one its arrow keys could
     /// step shell history.
     func tick(_ seconds: TimeInterval) {
-        guard var momentum = glide, let screen, canvas.selection == nil, canvas.terminal === glideTerminal,
-              screen.input.scrollRoute == momentum.route else {
+        guard var momentum = glide, canvas.selection == nil, canvas.terminal === glideTerminal,
+              route == momentum.route else {
             return stopGlide()
         }
         guard let rows = momentum.advance(seconds, rowHeight: canvas.cell.height) else {

@@ -456,6 +456,57 @@ struct PaneSessionTests {
         #expect(harness.pane.inputOpen)
     }
 
+    @Test(arguments: ["cleared", "role", "part", "silent"])
+    func historyStaysReadableThroughAnAttemptThatDropsBeforeItsScreenShows(reached: String) async {
+        let harness = Harness()
+        let screen = harness.pane.screen
+        func row(_ cells: [VTCell]?) -> String { (cells ?? []).map(\.text).joined() }
+        await harness.live()
+        let original = harness.attach
+        harness.attach.print((1...40).map { "\r\nline \($0)" }.joined())
+        harness.attach.end(.lost("reset"))
+        harness.pane.grid(cols: 60, rows: 18)
+        #expect(harness.attaches.count == 2)
+
+        harness.attach.print("\u{1b}[2J\u{1b}[H")
+        if reached != "cleared" { harness.attach.role("leader", 2) }
+        if reached == "part" { harness.attach.print("part") }
+        if reached == "silent" {
+            await settle()
+            harness.clock.fire(PaneSession.quiet)
+            await settle()
+            harness.clock.fire(TerminalScreen.settle)
+            await settle()
+        }
+        harness.attach.end(.lost("reset"))
+
+        #expect(harness.pane.phase == .reconnecting)
+        #expect(screen.held == nil)
+        var shown = screen.terminal.frame().cells
+        #expect(shown.count == 18)
+        #expect(row(shown.last).hasPrefix("line 40"))
+        screen.terminal.scroll(-10)
+        shown = screen.terminal.frame().cells
+        #expect(row(shown.last).hasPrefix("line 30"))
+
+        await settle()
+        harness.clock.fire(RemoteRetryBackoff.delay(afterFailures: reached == "cleared" ? 2 : 1))
+        await settle()
+        #expect(harness.attaches.count == 3)
+        shown = screen.terminal.frame().cells
+        #expect(row(shown.last).hasPrefix("line 30"))
+        original.print("stale")
+        #expect(row(screen.terminal.frame().cells.last).hasPrefix("line 30"))
+        harness.attach.role("leader", 3)
+        harness.attach.print("new")
+
+        shown = screen.terminal.frame().cells
+        #expect(shown.count == 18)
+        #expect(row(shown.first).hasPrefix("new"))
+        #expect(harness.pane.inputOpen)
+        #expect(harness.attach.sent.isEmpty)
+    }
+
     @Test func theHostsLookOutlivesAReattachAndNeverUndoesWhatTheProgramSet() async {
         let harness = Harness()
         await harness.live()
