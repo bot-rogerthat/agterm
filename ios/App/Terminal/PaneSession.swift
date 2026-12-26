@@ -175,6 +175,11 @@ final class PaneSession {
         pane = running.first { $0.identity == asking } ?? running.first ?? session.panes[0]
         axis = session.fields.axis
         screen.sleep = environment.sleep
+        screen.visibility = { [weak self] in
+            guard let self else { return .obscured }
+            if ask != nil || pages.covering != nil || phase == .takenBack { return .obscured }
+            return phase == .live && attach != nil ? .visible : .waiting
+        }
         screen.restyled = { [weak self] in self?.retheme() }
     }
 
@@ -194,6 +199,9 @@ final class PaneSession {
         guard let status, status.status != .idle else { return nil }
         return status.pane?.identity
     }
+
+    /// The role report can precede the snapshot. Keep the same reader and its scroll position through that gap.
+    var reconnecting: Bool { phase == .reconnecting || phase == .live && screen.awaitingSnapshot }
 
     /// inputOpen is whether typing reaches the pane.
     var inputOpen: Bool { screen.open }
@@ -286,7 +294,10 @@ final class PaneSession {
         let next = PtyGrid(cols: cols, rows: rows)
         guard next != grid else { return }
         grid = next
-        guard let attach else { return startAttach() }
+        guard let attach else {
+            if fixed == nil { screen.refit(cols: cols, rows: rows) }
+            return startAttach()
+        }
         guard fixed == nil else { return }
         screen.resize(cols: cols, rows: rows)
         attach.resize(next)
@@ -663,7 +674,7 @@ final class PaneSession {
         closeInput()
         screen.replies = nil
         screen.titles = { [weak self] in self?.title($0, count) }
-        screen.reset(cols: grid.cols, rows: grid.rows)
+        screen.prepare(cols: grid.cols, rows: grid.rows)
         attach = env.attach(argv, grid, { [weak self] in self?.output($0, count) }, { [weak self] in self?.ended($0, count) })
     }
 
@@ -673,6 +684,8 @@ final class PaneSession {
         judging = false
         closeInput()
         screen.replies = nil
+        screen.abandon()
+        if fixed == nil, let grid { screen.refit(cols: grid.cols, rows: grid.rows) }
         attachCount += 1
         attach?.close()
         attach = nil
@@ -742,7 +755,7 @@ final class PaneSession {
         let waited = awaitingOutput
         screen.feed(data)
         guard count == attachCount else { return }
-        if waited, awaitingOutput { becameReady() }
+        if waited, awaitingOutput, !screen.awaitingSnapshot { becameReady() }
         if screen.open, openedInAlternate, !screen.terminal.alternateScreen, !repaired, tracker?.role == .leader, let tracker {
             // an attach taken on the alternate screen lacks the primary one; once, without a claim, so a Mac that
             // took the pane meanwhile keeps it
@@ -758,6 +771,7 @@ final class PaneSession {
         guard awaitingOutput, tracker?.role == .leader, leaving == nil else { return }
         awaitingOutput = false
         ready = true
+        screen.adopt()
         openedInAlternate = screen.terminal.alternateScreen
         clearStatus(.select)
         syncInput()
