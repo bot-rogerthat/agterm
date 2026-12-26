@@ -105,6 +105,140 @@ struct TerminalViewTests {
         #expect(arrows.isEmpty)
     }
 
+    @Test(arguments: ["\u{1b}[?1007h", "\u{1b}[?1000h\u{1b}[?1006h"])
+    func aDragThatSawInputClosedSendsNothingOnceItOpensAndTheNextDragDoes(mode: String) {
+        let screen = TerminalScreen(cols: 20, rows: 5)
+        var arrows: [Data] = []
+        screen.feed(Data("\u{1b}[?1049h\(mode)".utf8))
+        let host = TerminalHost()
+        host.attach(screen)
+        host.canvas.terminal = screen.terminal
+        func openInput() { screen.openInput(typed: { _ in }, gesture: { arrows.append($0) }) }
+        func drag(openBeforeMoving: Bool = false, _ meanwhile: () -> Void) {
+            let pan = FixedPan()
+            host.addGestureRecognizer(pan)
+            host.touchesBegan([], with: nil)
+            if openBeforeMoving { openInput() }
+            pan.state = .began
+            host.scrolled(pan)
+            meanwhile()
+            for (state, y) in [(UIGestureRecognizer.State.changed, 100.0), (.ended, 200.0)] {
+                pan.moved = CGPoint(x: 0, y: y)
+                pan.speed = CGPoint(x: 0, y: 2000)
+                pan.state = state
+                host.scrolled(pan)
+            }
+            host.tick(0.05)
+        }
+
+        drag(openBeforeMoving: true) {}
+        #expect(arrows.isEmpty)
+
+        screen.closeInput()
+        drag { openInput() }
+        #expect(arrows.isEmpty)
+
+        drag {
+            screen.closeInput()
+            openInput()
+        }
+        #expect(arrows.isEmpty)
+
+        drag {}
+        #expect(!arrows.isEmpty)
+    }
+
+    @Test func changingTerminalsCancelsTheDragEvenWhenBothCanScroll() {
+        let screen = TerminalScreen(cols: 20, rows: 5)
+        let host = TerminalHost()
+        host.attach(screen)
+        host.display(screen.terminal)
+        let rows = Data((1...20).map { "\r\nline \($0)" }.joined().utf8)
+        screen.feed(rows)
+        let pan = FixedPan()
+        host.addGestureRecognizer(pan)
+        host.touchesBegan([], with: nil)
+        pan.state = .began
+        host.scrolled(pan)
+        #expect(pan.state == .began)
+        screen.reset(cols: 20, rows: 5)
+        screen.feed(rows)
+        let bottom = screen.terminal.frame()
+        host.display(screen.terminal)
+        #expect(pan.state == .cancelled || pan.state == .possible)
+        host.tick(0.05)
+        #expect(screen.terminal.frame().cells == bottom.cells)
+    }
+
+    @Test func aPinchCannotResizeAnAttachThatHasOnlyReportedItsRole() async throws {
+        let harness = PaneSessionTests.Harness()
+        await harness.live()
+        let screen = harness.pane.screen
+        let defaults = try #require(UserDefaults(suiteName: "pinch-\(UUID().uuidString)"))
+        let host = TerminalHost(defaults: defaults)
+        host.frame = CGRect(x: 0, y: 0, width: 320, height: 300)
+        host.attach(screen)
+        host.display(screen.terminal)
+        host.layoutIfNeeded()
+        host.grid = { harness.pane.grid(cols: $0, rows: $1) }
+        host.zoomable = { harness.pane.resizable }
+        let start = host.canvas.size
+        func begin() -> UIPinchGestureRecognizer {
+            let pinch = UIPinchGestureRecognizer()
+            host.addGestureRecognizer(pinch)
+            host.touchesBegan([], with: nil)
+            pinch.state = .began
+            host.pinched(pinch)
+            return pinch
+        }
+        func enlarge(_ pinch: UIPinchGestureRecognizer) {
+            pinch.state = .changed
+            pinch.scale = 1.5
+            host.pinched(pinch)
+            pinch.state = .ended
+            host.pinched(pinch)
+        }
+        let first = begin()
+        harness.attach.end(.lost("reset"))
+        harness.pane.grid(cols: 60, rows: 18)
+        harness.attach.role("leader", 2)
+        #expect(!screen.open)
+        #expect(harness.pane.resizable)
+        enlarge(first)
+        enlarge(begin())
+        let last = begin()
+        harness.attach.print("$ ")
+        #expect(screen.open)
+        enlarge(last)
+        #expect(host.canvas.size == start)
+        #expect(harness.attach.resizes.isEmpty)
+        host.display(screen.terminal)
+        enlarge(begin())
+        #expect(host.canvas.size > start)
+        #expect(!harness.attach.resizes.isEmpty)
+    }
+
+    @Test func aDropDuringALivePinchKeepsTheSizeAlreadyApplied() throws {
+        let screen = TerminalScreen()
+        let defaults = try #require(UserDefaults(suiteName: "live-pinch-\(UUID().uuidString)"))
+        let host = TerminalHost(defaults: defaults)
+        host.attach(screen)
+        host.display(screen.terminal)
+        host.zoomable = { true }
+        screen.openInput(typed: { _ in }, gesture: { _ in })
+        let pinch = UIPinchGestureRecognizer()
+        host.addGestureRecognizer(pinch)
+        host.touchesBegan([], with: nil)
+        pinch.state = .began
+        host.pinched(pinch)
+        pinch.state = .changed
+        pinch.scale = 1.5
+        host.pinched(pinch)
+        #expect(host.canvas.size > TerminalFontSize.standard)
+        screen.closeInput()
+        #expect(TerminalHost(defaults: defaults).canvas.size == host.canvas.size)
+    }
+
     @Test func aDragBegunOverASelectionSendsNoArrowsWhenOutputEndsTheSelection() {
         let screen = TerminalScreen(cols: 20, rows: 5)
         var arrows: [Data] = []
@@ -200,6 +334,41 @@ struct TerminalViewTests {
         #expect(waits(scroll))
         #expect(!waits(handle))
         #expect(!waits(screen, UIScreenEdgePanGestureRecognizer()))
+    }
+
+    @Test func historyReservesOnlyAnInteriorSwipeForThePreviousPaneAndRestoresBack() throws {
+        let controller = UIViewController()
+        let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        scroll.contentSize = CGSize(width: 640, height: 400)
+        controller.view.addSubview(scroll)
+        let navigation = UINavigationController(rootViewController: controller)
+        var back = [try #require(navigation.interactivePopGestureRecognizer)]
+        if #available(iOS 26.0, *) { back.append(try #require(navigation.interactiveContentPopGestureRecognizer)) }
+        let swipe = PageSwipe { _, _ in }
+        var turns: [Int] = []
+        swipe.keepsBack = true
+        swipe.paneBefore = true
+        swipe.switchPane = { turns.append($0) }
+        swipe.attach(to: scroll)
+        let pan = try #require(scroll.gestureRecognizers?.first { $0.delegate === swipe })
+        _ = swipe.gestureRecognizer(pan, shouldReceive: FixedTouch(x: 5))
+        #expect(back.allSatisfy(\.isEnabled))
+        pan.reset()
+        for stop in [UIGestureRecognizer.State.cancelled, .ended] {
+            _ = swipe.gestureRecognizer(pan, shouldReceive: FixedTouch(x: 200))
+            #expect(back.allSatisfy { !$0.isEnabled })
+            let drag = FixedPan()
+            scroll.addGestureRecognizer(drag)
+            drag.speed = CGPoint(x: 900, y: 0)
+            drag.moved = CGPoint(x: 180, y: 0)
+            #expect(swipe.gestureRecognizerShouldBegin(drag))
+            drag.state = .began
+            drag.state = stop
+            swipe.swiped(drag)
+            pan.reset()
+            #expect(back.allSatisfy(\.isEnabled))
+            #expect(turns == (stop == .ended ? [-1] : []))
+        }
     }
 
     // iOS's Back left off after a touch takes the swipe out of every screen of the app

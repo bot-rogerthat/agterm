@@ -456,6 +456,78 @@ struct PaneSessionTests {
         #expect(harness.pane.inputOpen)
     }
 
+    @Test func thePreviousScrollbackIsRetiredWhenTheReplacementIsDrawn() async {
+        let harness = Harness()
+        await harness.live()
+        let screen = harness.pane.screen
+        let first = screen.terminal
+        harness.attach.end(.lost("reset"))
+        harness.pane.grid(cols: 60, rows: 18)
+        harness.attach.role("leader", 2)
+        harness.attach.print("second")
+        screen.release()
+        let second = screen.terminal
+        #expect(second !== first)
+        screen.drew(second.frame(), of: second)
+        harness.attach.end(.lost("reset"))
+        #expect(screen.terminal === second)
+    }
+
+    @Test(arguments: ["cleared", "role", "part", "released", "silent"])
+    func historyStaysReadableThroughAnAttemptThatDropsBeforeItsScreenShows(reached: String) async {
+        let harness = Harness()
+        let screen = harness.pane.screen
+        func row(_ cells: [VTCell]?) -> String { (cells ?? []).map(\.text).joined() }
+        await harness.live()
+        let original = harness.attach
+        harness.attach.print((1...40).map { "\r\nline \($0)" }.joined())
+        harness.attach.end(.lost("reset"))
+        harness.pane.grid(cols: 60, rows: 18)
+        #expect(harness.attaches.count == 2)
+
+        harness.attach.print("\u{1b}[2J\u{1b}[H")
+        if reached != "cleared" { harness.attach.role("leader", 2) }
+        if reached == "part" || reached == "released" { harness.attach.print("part") }
+        if reached == "released" {
+            screen.release()
+            harness.attach.print(" still waiting for a draw")
+        }
+        if reached == "silent" {
+            await settle()
+            harness.clock.fire(PaneSession.quiet)
+            await settle()
+            harness.clock.fire(TerminalScreen.settle)
+            await settle()
+        }
+        harness.attach.end(.lost("reset"))
+
+        #expect(harness.pane.phase == .reconnecting)
+        #expect(screen.held == nil)
+        var shown = screen.terminal.frame().cells
+        #expect(shown.count == 18)
+        #expect(row(shown.last).hasPrefix("line 40"))
+        screen.terminal.scroll(-10)
+        shown = screen.terminal.frame().cells
+        #expect(row(shown.last).hasPrefix("line 30"))
+
+        await settle()
+        harness.clock.fire(RemoteRetryBackoff.delay(afterFailures: reached == "cleared" ? 2 : 1))
+        await settle()
+        #expect(harness.attaches.count == 3)
+        shown = screen.terminal.frame().cells
+        #expect(row(shown.last).hasPrefix("line 30"))
+        original.print("stale")
+        #expect(row(screen.terminal.frame().cells.last).hasPrefix("line 30"))
+        harness.attach.role("leader", 3)
+        harness.attach.print("new")
+
+        shown = screen.terminal.frame().cells
+        #expect(shown.count == 18)
+        #expect(row(shown.first).hasPrefix("new"))
+        #expect(harness.pane.inputOpen)
+        #expect(harness.attach.sent.isEmpty)
+    }
+
     @Test func theHostsLookOutlivesAReattachAndNeverUndoesWhatTheProgramSet() async {
         let harness = Harness()
         await harness.live()
@@ -870,6 +942,45 @@ struct PaneSessionTests {
     private func openLink(in harness: Harness) throws {
         let link = try #require(URL(string: "http://localhost:3000/x"))
         harness.pane.pages.open(try #require(ForwardedPage(link.absoluteString)), at: link, pane: harness.pane.pane.identity)
+    }
+
+    @Test func theRoleLiftingAnAskCannotRevealTextFromEarlierInThePacket() async {
+        let harness = Harness()
+        await harness.typing()
+        let screen = harness.pane.screen
+        let clear = "\u{1b}[2J\u{1b}[H"
+        harness.attach.print("\u{1b}[?1049h\(clear)A")
+        screen.release()
+        screen.drew(screen.terminal.frame(), of: screen.terminal)
+        harness.attach.print("\(clear)B")
+        harness.offer()
+        #expect(harness.pane.ask != nil)
+        harness.attach.print("\(clear)C\u{1b}]2;zmx-role;\(harness.attach.nonce):leader:2\u{07}")
+        #expect(harness.pane.ask == nil)
+        harness.attach.end(.lost("reset"))
+        #expect(PaneView.history(for: harness.pane, covered: false) == [["A"], ["B"]])
+    }
+
+    @Test func theLinkReopenedByARoleAlsoCoversTextInThatPacket() async throws {
+        let harness = Harness(pageHost: linkHost())
+        defer { harness.pane.pages.takeDown() }
+        await harness.typing()
+        let screen = harness.pane.screen
+        let clear = "\u{1b}[2J\u{1b}[H"
+        harness.attach.print("\u{1b}[?1049h\(clear)A")
+        screen.release()
+        screen.drew(screen.terminal.frame(), of: screen.terminal)
+        harness.attach.print("\(clear)B")
+        try openLink(in: harness)
+        harness.pane.pages.takeDown()
+        harness.attach.end(.lost("reset"))
+        harness.pane.grid(cols: 60, rows: 18)
+        #expect(harness.pane.pages.covering == nil)
+        harness.attach.print("\u{1b}]2;zmx-role;\(harness.attach.nonce):leader:2\u{07}\u{1b}[?1049h\(clear)C")
+        #expect(harness.pane.pages.covering?.slot == "Link")
+        harness.attach.end(.lost("reset"))
+        harness.pane.pages.takeDown()
+        #expect(screen.terminal.recentScreens.screens == [["A"], ["B"]])
     }
 
     @Test func aLinksPageReturnsWithAStreamThatDroppedAloneButNotOnceTheLeadIsGone() async throws {

@@ -300,6 +300,8 @@ final class PageSwipe: NSObject, UIGestureRecognizerDelegate {
     var paneBefore = false
     /// web is the page a swipe goes back in; nil while it cannot.
     weak var web: WKWebView?
+    /// keepsBack reserves a drag away from the screen edge for wide history or the preceding pane.
+    var keepsBack = false
     private let pull: (UIView, CGFloat) -> Void
     private var touchDown = CGPoint.zero
     private var switches = false
@@ -327,7 +329,7 @@ final class PageSwipe: NSObject, UIGestureRecognizerDelegate {
 
     private var previous: WKBackForwardListItem? { web?.backForwardList.backItem }
 
-    @objc private func swiped(_ pan: UIPanGestureRecognizer) {
+    @objc func swiped(_ pan: UIPanGestureRecognizer) {
         guard let view = pan.view else { return }
         let moved = pan.translation(in: view).x
         let pulled = switchPane == nil ? max(0, moved) : moved
@@ -352,9 +354,11 @@ final class PageSwipe: NSObject, UIGestureRecognizerDelegate {
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard recognizer.numberOfTouches == 0 else { return true }
         touchDown = touch.location(in: recognizer.view)
-        switches = switchPane != nil && paneBefore && touch.location(in: nil).x >= Self.edge
+        let inside = touch.location(in: nil).x >= Self.edge
+        switches = switchPane != nil && paneBefore && inside
         goesBack = !switches && previous != nil
-        if goesBack { silenceBack(recognizer.view?.nearestController?.navigationController) }
+        let pans = keepsBack && inside && (switches || recognizer.view.map { Self.scrolls($0, at: touchDown, by: 1) } == true)
+        if goesBack || pans { silenceBack(recognizer.view?.nearestController?.navigationController) }
         return true
     }
 
