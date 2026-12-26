@@ -1,0 +1,39 @@
+name: Verify iPhone reconnect history
+on:
+  push:
+    branches: [ci/ios-reconnect-ee2085f6]
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ee2085f6f314e28755cb2c55b0f54e19849d0fc9
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = ee2085f6f314e28755cb2c55b0f54e19849d0fc9 && git rev-parse HEAD && xcodebuild -version
+      - run: brew install xcodegen
+      - run: make test-ios
+  mac:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ee2085f6f314e28755cb2c55b0f54e19849d0fc9
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = ee2085f6f314e28755cb2c55b0f54e19849d0fc9 && git rev-parse HEAD && xcodebuild -version
+      - run: brew install xcodegen swiftlint fish
+      - run: sudo dscl . -create "/Users/$(id -un)" UserShell /bin/zsh
+      - run: make lint
+      - run: make build
+      - run: make test
+        env:
+          AGTERM_REQUIRE_FISH: "1"
+          AGTERM_REQUIRE_ZMX: "1"
+          AGTERM_SHELL_INTEGRATION: ${{ github.workspace }}/agterm/Resources/ghostty/shell-integration
+      - run: make test-app
+        env:
+          TEST_RUNNER_AGTERM_REQUIRE_FISH: "1"
