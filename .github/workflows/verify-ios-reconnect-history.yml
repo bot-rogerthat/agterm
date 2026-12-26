@@ -1,0 +1,58 @@
+name: Check reconnect history with the new page and pane changes
+on:
+  push:
+    branches: [ci/ios-reconnect-1daad3e2-d1756be3]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: macos-26-intel
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify the exact integration tree
+        run: |
+          git rm .github/workflows/verify-ios-reconnect-history.yml
+          test "$(git write-tree)" = 6f81a1f92739c67ac0ca6950620a469d42994d56
+          git rev-parse HEAD
+          xcodebuild -version
+      - run: brew install fish
+      - run: scripts/setup.sh --zmx-only
+        env:
+          AGTERM_ZMX_TARGET: x86_64-macos.14.0
+      - run: scripts/setup-zmx-linux.sh --shell-integration
+      - run: make test
+        env:
+          AGTERM_REQUIRE_FISH: "1"
+          AGTERM_REQUIRE_ZMX: "1"
+          AGTERM_SHELL_INTEGRATION: ${{ github.workspace }}/build/linux/ghostty/shell-integration
+  apps:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify the exact integration tree
+        run: |
+          git rm .github/workflows/verify-ios-reconnect-history.yml
+          test "$(git write-tree)" = 6f81a1f92739c67ac0ca6950620a469d42994d56
+          git rev-parse HEAD
+          xcodebuild -version
+      - run: brew install xcodegen fish
+      - id: prepared
+        run: sudo dscl . -create "/Users/$(id -un)" UserShell /bin/zsh
+      - run: make test-ios
+        timeout-minutes: 45
+      - id: build
+        run: make build
+        if: ${{ !cancelled() && steps.prepared.outcome == 'success' }}
+      - run: make test-app
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TEST_RUNNER_AGTERM_REQUIRE_FISH: "1"
+      - name: Check for leftover debug hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: lsappinfo list | grep -A4 agterm.debug || test "$?" -eq 1
