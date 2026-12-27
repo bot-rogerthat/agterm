@@ -14,6 +14,8 @@ final class TerminalCanvas: UIView {
         }
     }
     var held: () -> VTFrame? = { nil }
+    /// drew is told each frame drawn from the terminal itself, never a held one.
+    var drew: (VTFrame, VTerminal) -> Void = { _, _ in }
     /// selection is as of the last draw or `current()`. It follows its text as rows move, and ends once any of that text
     /// has changed or an end is no longer visible.
     private(set) var selection: TerminalSelection?
@@ -128,7 +130,8 @@ final class TerminalCanvas: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext(), let terminal else { return }
-        let frame = held() ?? terminal.frame()
+        let still = held()
+        let frame = still ?? terminal.frame()
         context.setFillColor(Self.color(frame.background))
         context.fill(bounds)
         let visible = shownHeight
@@ -153,6 +156,7 @@ final class TerminalCanvas: UIView {
         drawSelection(frame, in: context)
         drawCursor(frame)
         framed(Self.color(frame.background), CGFloat(frame.cells.count) * cell.height - shift - origin.y)
+        if still == nil { drew(frame, terminal) }
     }
 
     private func drawCursor(_ frame: VTFrame) {
@@ -454,6 +458,13 @@ final class TerminalCanvas: UIView {
 
     static func cell(size: CGFloat) -> CGSize { Face(size: size).cell }
 
+    /// hides is whether a cell's text cannot be seen: concealed, or in its background's color where `ink` does not raise it.
+    nonisolated static func hides(_ cell: VTCell, in frame: VTFrame) -> Bool {
+        if cell.invisible { return true }
+        let (fg, bg) = (cell.fg ?? frame.foreground, cell.bg ?? frame.background)
+        return fg == bg && (!frame.readable || cell.blended || isFill(cell.text))
+    }
+
     /// ink is the color a cell's text is drawn in. Faint is blended before the raise, since it is the blend that has to read.
     private static func ink(_ cell: VTCell, colors: Colors) -> CGColor {
         let pair = (cell.fg ?? colors.fg, cell.bg ?? colors.bg)
@@ -465,7 +476,7 @@ final class TerminalCanvas: UIView {
     }
 
     /// isFill is whether `text` is a block element or a powerline shape, whose color matches a neighboring background.
-    private static func isFill(_ text: String) -> Bool {
+    private nonisolated static func isFill(_ text: String) -> Bool {
         guard let value = text.unicodeScalars.first?.value else { return false }
         return (0x2580...0x259f).contains(value) || (0xe0b0...0xe0d4).contains(value)
     }

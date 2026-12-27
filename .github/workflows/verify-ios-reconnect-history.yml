@@ -1,0 +1,69 @@
+name: Check reconnect history with the Xcode 26.6 fix
+on:
+  push:
+    branches: [ci/ios-reconnect-1daad3e2-2b3a593d]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: macos-26-intel
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify the exact integration tree
+        run: |
+          git rm .github/workflows/verify-ios-reconnect-history.yml
+          test "$(git write-tree)" = e3b16f3bfc7f713f66721efded4b2f685ea3e5fe
+          git rev-parse HEAD
+          xcodebuild -version
+      - name: Stage released fish and Zig for Intel
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --proto '=https' 'https://github.com/fish-shell/fish-shell/releases/download/4.10.0/fish-4.10.0.pkg' -o fish.pkg
+          echo '079c9d7b691e316472223af0be9cbb3916aea29d8edba3bdb8fda0f9f51fe21b  fish.pkg' | shasum -a 256 -c -
+          sudo installer -pkg fish.pkg -target /
+          /usr/local/bin/fish --version
+          curl -fsSL --proto '=https' 'https://ziglang.org/download/0.17.1/zig-x86_64-macos-0.17.1.tar.xz' -o zig.tar.xz
+          echo '9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7  zig.tar.xz' | shasum -a 256 -c -
+          tar -xf zig.tar.xz
+          ./zig-x86_64-macos-0.17.1/zig version
+      - run: scripts/setup.sh --zmx-only
+        env:
+          AGTERM_ZMX_TARGET: x86_64-macos.14.0
+          AGTERM_ZMX_ZIG: ${{ runner.temp }}/zig-x86_64-macos-0.17.1/zig
+      - run: scripts/setup-zmx-linux.sh --shell-integration
+      - run: make test
+        env:
+          AGTERM_REQUIRE_FISH: "1"
+          AGTERM_REQUIRE_ZMX: "1"
+          AGTERM_SHELL_INTEGRATION: ${{ github.workspace }}/build/linux/ghostty/shell-integration
+  apps:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify the exact integration tree
+        run: |
+          git rm .github/workflows/verify-ios-reconnect-history.yml
+          test "$(git write-tree)" = e3b16f3bfc7f713f66721efded4b2f685ea3e5fe
+          git rev-parse HEAD
+          xcodebuild -version
+      - run: brew install xcodegen fish
+      - id: prepared
+        run: sudo dscl . -create "/Users/$(id -un)" UserShell /bin/zsh
+      - run: make test-ios
+        timeout-minutes: 45
+      - id: build
+        run: make build
+        if: ${{ !cancelled() && steps.prepared.outcome == 'success' }}
+      - run: make test-app
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TEST_RUNNER_AGTERM_REQUIRE_FISH: "1"
+      - name: Check for leftover debug hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: lsappinfo list | grep -A4 agterm.debug || test "$?" -eq 1
